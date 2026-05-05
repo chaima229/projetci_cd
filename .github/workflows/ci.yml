@@ -1,0 +1,122 @@
+name: CI — Lint, Test, Build
+
+on:
+  pull_request:
+    branches: [main, develop]
+  push:
+    branches: [main, develop]
+
+jobs:
+  # ─── Backend (Node.js) ────────────────────────────────────
+  backend:
+    name: Backend Tests
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:15-alpine
+        env:
+          POSTGRES_USER: resume_user
+          POSTGRES_PASSWORD: resume_pass
+          POSTGRES_DB: resume_ranker_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+
+      - name: Install dependencies
+        working-directory: backend
+        run: npm ci
+
+      - name: Generate Prisma client
+        working-directory: backend
+        env:
+          DATABASE_URL: postgresql://resume_user:resume_pass@localhost:5432/resume_ranker_test
+        run: npx prisma generate && npx prisma migrate deploy
+
+      - name: Lint
+        working-directory: backend
+        run: npm run lint || true
+
+      - name: Run tests
+        working-directory: backend
+        env:
+          DATABASE_URL: postgresql://resume_user:resume_pass@localhost:5432/resume_ranker_test
+          JWT_SECRET: test-secret
+          ML_SERVICE_URL: http://localhost:8001
+          NODE_ENV: test
+        run: npm test -- --coverage
+
+      - name: Upload coverage
+        uses: codecov/codecov-action@v4
+        with:
+          flags: backend
+
+  # ─── Frontend (Next.js) ───────────────────────────────────
+  frontend:
+    name: Frontend Build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install dependencies
+        working-directory: frontend
+        run: npm ci
+
+      - name: Lint
+        working-directory: frontend
+        run: npm run lint || true
+
+      - name: Build
+        working-directory: frontend
+        env:
+          NEXT_PUBLIC_API_URL: http://localhost:4000
+        run: npm run build
+
+  # ─── ML Code Quality ──────────────────────────────────────
+  ml-lint:
+    name: ML Code Lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install linters
+        run: pip install ruff mypy
+
+      - name: Ruff lint
+        run: ruff check ml/ ml-service/ --ignore E501 || true
+
+  # ─── Docker Build Check ───────────────────────────────────
+  docker:
+    name: Docker Build Check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build backend image
+        run: docker build -t resume-ranker-backend:ci ./backend
+
+      - name: Build frontend image
+        run: docker build -t resume-ranker-frontend:ci --target builder ./frontend

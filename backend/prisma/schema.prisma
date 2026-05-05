@@ -1,0 +1,168 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum JobStatus {
+  OPEN
+  CLOSED
+  ARCHIVED
+}
+
+enum EducationLevel {
+  BACHELOR
+  MASTER
+  PHD
+  OTHER
+}
+
+enum ReviewDecision {
+  APPROVED
+  REJECTED
+  PENDING
+}
+
+enum ModelStatus {
+  STAGING
+  PRODUCTION
+  ARCHIVED
+}
+
+enum UserRole {
+  ADMIN
+  RECRUITER
+  DATA_SCIENTIST
+}
+
+model User {
+  id         String   @id @default(uuid())
+  email      String   @unique
+  password   String
+  name       String
+  role       UserRole @default(RECRUITER)
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  jobs       Job[]
+  reviews    Review[]
+
+  @@map("users")
+}
+
+model Job {
+  id                  String    @id @default(uuid())
+  title               String
+  description         String
+  company             String?
+  location            String?
+  skillsRequired      String[]
+  experienceYearsMin  Int       @default(0)
+  experienceYearsMax  Int?
+  status              JobStatus @default(OPEN)
+  createdBy           String
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
+
+  creator  User      @relation(fields: [createdBy], references: [id])
+  matches  Match[]
+
+  @@map("jobs")
+}
+
+model Resume {
+  id               String         @id @default(uuid())
+  candidateName    String
+  emailHash        String?        @unique
+  phoneHash        String?
+  rawText          String
+  cleanText        String?
+  skills           String[]
+  experienceYears  Float          @default(0)
+  educationLevel   EducationLevel @default(OTHER)
+  filePath         String?
+  embeddingPath    String?
+  createdAt        DateTime       @default(now())
+  updatedAt        DateTime       @updatedAt
+
+  matches Match[]
+
+  @@map("resumes")
+}
+
+model Match {
+  id              String   @id @default(uuid())
+  jobId           String
+  resumeId        String
+  scoreTfidf      Float?
+  scoreSbert      Float?
+  scoreFinal      Float
+  rank            Int
+  modelVersionId  String?
+  skillsMatched   String[]
+  skillsMissing   String[]
+  explanation     Json?
+  createdAt       DateTime @default(now())
+
+  job           Job           @relation(fields: [jobId], references: [id])
+  resume        Resume        @relation(fields: [resumeId], references: [id])
+  modelVersion  ModelVersion? @relation(fields: [modelVersionId], references: [id])
+  reviews       Review[]
+  feedback      Feedback[]
+
+  @@unique([jobId, resumeId])
+  @@index([jobId])
+  @@index([scoreFinal(sort: Desc)])
+  @@map("matches")
+}
+
+model Review {
+  id          String         @id @default(uuid())
+  matchId     String
+  reviewerId  String
+  decision    ReviewDecision @default(PENDING)
+  notes       String?
+  createdAt   DateTime       @default(now())
+  updatedAt   DateTime       @updatedAt
+
+  match     Match    @relation(fields: [matchId], references: [id])
+  reviewer  User     @relation(fields: [reviewerId], references: [id])
+  feedback  Feedback[]
+
+  @@map("reviews")
+}
+
+model Feedback {
+  id          String   @id @default(uuid())
+  reviewId    String
+  matchId     String
+  label       String
+  reason      String?
+  injectedAt  DateTime?
+  createdAt   DateTime @default(now())
+
+  review  Review @relation(fields: [reviewId], references: [id])
+  match   Match  @relation(fields: [matchId], references: [id])
+
+  @@map("feedback")
+}
+
+model ModelVersion {
+  id           String      @id @default(uuid())
+  mlflowRunId  String      @unique
+  modelName    String
+  ndcgAt10     Float
+  mrr          Float?
+  fairnessScore Float?
+  status       ModelStatus @default(STAGING)
+  promotedBy   String?
+  promotedAt   DateTime?
+  createdAt    DateTime    @default(now())
+
+  matches Match[]
+
+  @@map("model_versions")
+}

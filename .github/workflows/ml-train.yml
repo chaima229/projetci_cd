@@ -1,0 +1,102 @@
+name: ML — Retrain + Auto MR
+
+on:
+  # Triggered manually or when ML code or data changes
+  workflow_dispatch:
+    inputs:
+      experiment_name:
+        description: MLflow experiment name
+        default: resume_ranker
+      model:
+        description: Model to train (tfidf|sbert|all)
+        default: all
+  push:
+    paths:
+      - 'ml/**'
+      - 'params.yaml'
+      - 'dvc.yaml'
+      - 'data/feedback/**'
+
+jobs:
+  train:
+    name: Retrain Model
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install ML dependencies
+        run: |
+          pip install -r ml-service/requirements.txt
+          python -m spacy download en_core_web_sm
+
+      - name: Pull DVC data
+        run: |
+          pip install dvc
+          dvc pull --no-run-cache || echo "[WARN] DVC pull failed — using cached data"
+
+      - name: Run DVC pipeline
+        run: dvc repro || python ml/data/download_data.py && dvc repro
+
+      - name: Train model
+        env:
+          MLFLOW_TRACKING_URI: ${{ secrets.MLFLOW_TRACKING_URI || 'http://localhost:5000' }}
+        run: |
+          python ml/train.py \
+            --experiment ${{ github.event.inputs.experiment_name || 'resume_ranker' }} \
+            --model ${{ github.event.inputs.model || 'all' }}
+
+      - name: Evaluate model
+        run: python ml/evaluate.py
+
+      - name: Read metrics
+        id: metrics
+        run: |
+          NDCG=$(python -c "import json; d=json.load(open('data/processed/eval_metrics.json')); print(d.get('sbert',d.get('tfidf',{})).get('ndcg_at_10', 0))")
+          echo "ndcg=$NDCG" >> $GITHUB_OUTPUT
+          echo "NDCG@10 = $NDCG"
+
+      - name: Push DVC artifacts
+        run: dvc push || echo "[WARN] DVC push failed"
+
+      - name: Create Pull Request with training report
+        uses: peter-evans/create-pull-request@v5
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          branch: model/retrain-${{ github.run_number }}
+          title: "[ML] Model Retrain — NDCG@10 = ${{ steps.metrics.outputs.ndcg }}"
+          body: |
+            ## Model Retraining Report
+
+            **Triggered by:** ${{ github.event_name }}
+            **Run:** ${{ github.run_number }}
+
+            ### Metrics
+            | Metric | Value |
+            |--------|-------|
+            | NDCG@10 | `${{ steps.metrics.outputs.ndcg }}` |
+            | Threshold | `0.70` |
+            | Status | ${{ steps.metrics.outputs.ndcg >= 0.70 && '✅ PASS' || '❌ FAIL' }} |
+
+            ### What changed
+            - Retrained on latest data including HR feedback
+            - DVC pipeline: `dvc repro`
+            - MLflow experiment: `${{ github.event.inputs.experiment_name || 'resume_ranker' }}`
+
+            ### Human Review Required
+            Before merging:
+            - [ ] Check MLflow dashboard for experiment details
+            - [ ] Review fairness report in `data/processed/eval_metrics.json`
+            - [ ] Verify NDCG@10 ≥ 0.70
+            - [ ] No demographic bias detected (disparity < 5%)
+
+            **⚠️ This PR must be approved by a human before the model is deployed.**
+
+            cc: @data-science-team @hr-team
+          labels: ml-model,automated,needs-review
+          draft: false

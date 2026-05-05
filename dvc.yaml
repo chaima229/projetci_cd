@@ -1,0 +1,77 @@
+stages:
+  download:
+    cmd: python ml/data/download_data.py
+    deps:
+      - ml/data/download_data.py
+    outs:
+      - data/raw/resumes.csv
+      - data/raw/job_postings.csv
+
+  extract_pdf:
+    cmd: python ml/data/extract_pdf.py
+    deps:
+      - ml/data/extract_pdf.py
+      - data/raw/
+    outs:
+      - data/raw/resumes_text.csv
+
+  clean:
+    cmd: python ml/data/clean.py
+    deps:
+      - ml/data/clean.py
+      - data/raw/resumes_text.csv
+      - data/raw/job_postings.csv
+    params:
+      - params.yaml:
+          - data
+    outs:
+      - data/interim/resumes_clean.csv
+      - data/interim/jobs_clean.csv
+
+  prepare:
+    cmd: python ml/data/prepare.py
+    deps:
+      - ml/data/prepare.py
+      - data/interim/resumes_clean.csv
+      - data/interim/jobs_clean.csv
+    params:
+      - params.yaml:
+          - data
+          - features
+    outs:
+      - data/processed/matched_pairs.csv
+      - data/processed/train.csv
+      - data/processed/test.csv
+
+  train:
+    cmd: python ml/train.py
+    deps:
+      - ml/train.py
+      - ml/models/
+      - ml/features/
+      - data/processed/train.csv
+    params:
+      - params.yaml:
+          - models
+          - features
+          - training
+    metrics:
+      - data/processed/metrics.json:
+          cache: false
+    outs:
+      - data/processed/model_artifacts/
+
+  evaluate:
+    cmd: python ml/evaluate.py
+    deps:
+      - ml/evaluate.py
+      - data/processed/test.csv
+      - data/processed/model_artifacts/
+    params:
+      - params.yaml:
+          - evaluation
+    metrics:
+      - data/processed/eval_metrics.json:
+          cache: false
+    plots:
+      - data/processed/plots/
